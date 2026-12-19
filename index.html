@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CSV集計ミニツール｜店舗別・商品別・月次推移を自動集計</title>
+<meta name="description" content="CSVを貼るだけで店舗別・商品別・月次推移の集計表とグラフを表示。データはブラウザ内でのみ処理され、外部送信されません。">
+<style>
+:root{--ink:#2b2b2b;--accent:#b7791f;--bg:#faf8f2;--card:#fff;--line:#e5ddc8}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:var(--bg);color:var(--ink);line-height:1.6}
+.wrap{max-width:880px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:26px;margin:12px 0 4px}
+.lead{color:#555;margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:14px 0}
+textarea{width:100%;height:140px;border:1px solid var(--line);border-radius:10px;padding:10px;font-family:monospace;font-size:13px}
+button{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:12px 20px;font-size:16px;cursor:pointer;margin:6px 6px 6px 0}
+button.sub{background:#fff;color:var(--accent);border:1px solid var(--accent)}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:15px}
+th,td{border-bottom:1px solid var(--line);padding:8px;text-align:right}
+th:first-child,td:first-child{text-align:left}
+.bar{height:14px;background:#f0e6cc;border-radius:7px;overflow:hidden;min-width:80px}
+.bar i{display:block;height:100%;background:var(--accent)}
+.note{font-size:13px;color:#666}
+.cta{background:#fff7e6;border:1px solid var(--accent)}
+.cta a{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:bold}
+.err{color:#b00020}
+canvas{width:100%;height:220px}
+@media(max-width:600px){h1{font-size:21px}table{font-size:13px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>CSV集計ミニツール</h1>
+<p class="lead">CSVを貼るだけで、店舗別・商品別・月次推移の集計表ができます。無料・登録不要。</p>
+<div class="card">
+<p><strong>データは外部送信されません。</strong>すべてお使いのブラウザの中だけで処理します。個人情報を含むデータもサーバーに送られません。</p>
+<p class="note">必要な列: 日付・店舗・商品・金額（列名は「日付/店舗/商品/金額」または date/store/product/amount）。1行目は見出しにしてください。</p>
+<textarea id="csv" placeholder="日付,店舗,商品,金額&#10;2026-11-01,渋谷店,コーヒー,1200"></textarea>
+<div>
+<button onclick="run()">集計する</button>
+<button class="sub" onclick="sample()">サンプルデータで試す</button>
+<label class="note">ファイル選択: <input type="file" id="file" accept=".csv,text/csv"></label>
+</div>
+<p id="err" class="err"></p>
+</div>
+<div id="out"></div>
+<div class="card cta">
+<h2>毎月の集計を自動化したい方へ</h2>
+<p>このミニツールは1回分の集計です。毎月CSVを貼るだけで店舗別・商品別・月次推移＋グラフが完成する仕組みは、ココナラでお作りします。お試し3,000円〜（先着3件）。</p>
+<p><a href="https://coconala.com/services/4588436" id="ctaLink" target="_blank" rel="noopener">ココナラで相談する</a></p>
+</div>
+<p class="note">サンプルデータは架空です。集計結果は入力データに基づく単純集計であり、経営判断の保証ではありません。</p>
+</div>
+<script>
+function parseCSV(text){
+  const rows=[];let cur=[''],inQ=false;
+  for(let i=0;i<text.length;i++){const c=text[i];
+    if(inQ){if(c=='"'){if(text[i+1]=='"'){cur[cur.length-1]+='"';i++}else inQ=false}else cur[cur.length-1]+=c}
+    else if(c=='"')inQ=true;
+    else if(c==',')cur.push('');
+    else if(c=='\n'){rows.push(cur);cur=['']}
+    else if(c!='\r')cur[cur.length-1]+=c;
+  }
+  if(cur.length>1||cur[0]!=='')rows.push(cur);
+  return rows.filter(r=>r.some(v=>v.trim()!==''));
+}
+function colIdx(head,names){for(const n of names){const i=head.findIndex(h=>h.trim().toLowerCase()===n);if(i>=0)return i}return -1}
+function fmt(n){return n.toLocaleString('ja-JP')}
+function tableHTML(title,map,total){
+  const arr=[...map.entries()].sort((a,b)=>b[1].amt-a[1].amt);
+  const max=arr.length?arr[0][1].amt:1;
+  let h='<div class="card"><h2>'+title+'</h2><table><tr><th>項目</th><th>件数</th><th>金額</th><th>構成比</th><th></th></tr>';
+  for(const [k,v] of arr){
+    const pct=total? (v.amt/total*100):0;
+    h+='<tr><td>'+esc(k)+'</td><td>'+v.cnt+'</td><td>'+fmt(v.amt)+'円</td><td>'+pct.toFixed(1)+'%</td><td><div class="bar"><i style="width:'+(v.amt/max*100)+'%"></i></div></td></tr>';
+  }
+  return h+'</table></div>';
+}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function run(){
+  const err=document.getElementById('err');err.textContent='';
+  const text=document.getElementById('csv').value.trim();
+  if(!text){err.textContent='CSVを貼るか、サンプルデータで試してください。';return}
+  const rows=parseCSV(text);
+  if(rows.length<2){err.textContent='見出し＋データ行が必要です。';return}
+  const head=rows[0];
+  const di=colIdx(head,['日付','date']),si=colIdx(head,['店舗','store','shop']),pi=colIdx(head,['商品','product','item']),ai=colIdx(head,['金額','amount','売上','price']);
+  if(di<0||si<0||pi<0||ai<0){err.textContent='見出しに 日付・店舗・商品・金額 が必要です。現在の見出し: '+head.join(', ');return}
+  const byStore=new Map(),byProd=new Map(),byMonth=new Map();let total=0,bad=0;
+  for(const r of rows.slice(1)){
+    const amt=Number(String(r[ai]||'').replace(/[,円\s]/g,''));
+    if(!isFinite(amt)){bad++;continue}
+    total+=amt;
+    const add=(m,k)=>{const v=m.get(k)||{cnt:0,amt:0};v.cnt++;v.amt+=amt;m.set(k,v)};
+    add(byStore,(r[si]||'不明').trim()||'不明');
+    add(byProd,(r[pi]||'不明').trim()||'不明');
+    const m=String(r[di]||'').trim().slice(0,7);
+    if(/^\d{4}-\d{2}$/.test(m))add(byMonth,m);
+  }
+  if(bad)err.textContent='金額が読めない行を'+bad+'件除きました。';
+  let h='<div class="card"><h2>合計 '+fmt(total)+'円</h2><p class="note">'+(rows.length-1-bad)+'件を集計しました。</p></div>';
+  h+=tableHTML('店舗別売上',byStore,total);
+  h+=tableHTML('商品別売上',byProd,total);
+  const months=[...byMonth.entries()].sort((a,b)=>a[0]<b[0]?-1:1);
+  h+='<div class="card"><h2>月次推移</h2><canvas id="chart" width="800" height="220"></canvas><table><tr><th>月</th><th>件数</th><th>金額</th><th>前月比</th></tr>';
+  months.forEach(([k,v],i)=>{
+    const prev=i?months[i-1][1].amt:0;
+    const diff=prev?((v.amt-prev)/prev*100).toFixed(1)+'%':'-';
+    h+='<tr><td>'+k+'</td><td>'+v.cnt+'</td><td>'+fmt(v.amt)+'円</td><td>'+diff+'</td></tr>';
+  });
+  h+='</table></div>';
+  document.getElementById('out').innerHTML=h;
+  drawChart(months);
+  document.getElementById('out').scrollIntoView({behavior:'smooth'});
+}
+function drawChart(months){
+  const c=document.getElementById('chart');if(!c||!months.length)return;
+  const ctx=c.getContext('2d');const W=c.width,H=c.height,pad=50;
+  const max=Math.max(...months.map(m=>m[1].amt));
+  ctx.strokeStyle='#ccc';ctx.beginPath();ctx.moveTo(pad,10);ctx.lineTo(pad,H-40);ctx.lineTo(W-10,H-40);ctx.stroke();
+  ctx.strokeStyle='#b7791f';ctx.fillStyle='#b7791f';ctx.lineWidth=3;ctx.beginPath();
+  months.forEach(([k,v],i)=>{
+    const x=pad+(W-pad-30)*(months.length===1?0.5:i/(months.length-1));
+    const y=10+(H-60)*(1-v.amt/max);
+    i?ctx.lineTo(x,y):ctx.moveTo(x,y);
+  });
+  ctx.stroke();
+  ctx.font='18px sans-serif';ctx.fillStyle='#555';
+  months.forEach(([k,v],i)=>{
+    const x=pad+(W-pad-30)*(months.length===1?0.5:i/(months.length-1));
+    const y=10+(H-60)*(1-v.amt/max);
+    ctx.beginPath();ctx.arc(x,y,5,0,7);ctx.fillStyle='#b7791f';ctx.fill();
+    ctx.fillStyle='#555';ctx.fillText(k,x-30,H-12);
+  });
+}
+function sample(){
+  const stores=['渋谷店','新宿店','池袋店','横浜店'],prods=['コーヒー','サンドイッチ','ケーキ','紅茶'];
+  let s='日付,店舗,商品,金額\n';let seed=7;
+  const rnd=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/2147483648};
+  for(let m=1;m<=6;m++)for(let i=0;i<40;i++){
+    const d='2026-'+String(m).padStart(2,'0')+'-'+String(1+Math.floor(rnd()*28)).padStart(2,'0');
+    s+=d+','+stores[Math.floor(rnd()*4)]+','+prods[Math.floor(rnd()*4)]+','+(300+Math.floor(rnd()*40)*100)+'\n';
+  }
+  document.getElementById('csv').value=s;run();
+}
+document.getElementById('file').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;
+  const r=new FileReader();r.onload=()=>{document.getElementById('csv').value=r.result;run()};r.readAsText(f);
+});
+</script>
+</body>
+</html>
